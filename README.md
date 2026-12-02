@@ -132,6 +132,8 @@ The command is there while the plugin is enabled. The report reads the log and p
 - an ablation week, as a `hermes config set` command, when no ablation ran in the last 90 days and either a model answered for the first time in the last 7 days, at least a day after the log began, or the log goes back 90 days or more;
 - during and after an ablation, a comparison of both groups per turn: tool errors, corrections, repeats, failed turns and tokens. It counts only the sessions that started while the ablation ran, up to when they left their group, and leaves out turns without a request that Polymetis saw. Subagents that `delegate_task` started get lines of their own, because each of their turns is a whole task.
 
+With `--json` it prints the same numbers and proposals as one JSON object, for scripts and panels, with the log's path under `log`; [docs/poly-panel.md](docs/poly-panel.md) lists the keys. When it cannot read the log, it prints `{"error": ..., "log": ...}` and exits with 1.
+
 ## Measurements
 
 - `docs/spikes/2026-11-24-skill-exposure.md`: how two small Ollama models react to a skill index without tools, and where Ollama puts tool definitions in the prompt.

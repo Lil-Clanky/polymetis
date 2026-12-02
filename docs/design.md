@@ -173,7 +173,8 @@ shares most of its words with the one before. Only the boolean is logged.
 levels and tips per platform, how often a tipped skill was loaded, skills offered for N days that no
 turn used ("disable with `skills.disabled`?"), turns where a local variant lacked the skill the turn
 matched, and the ablation proposal or the comparison of a finished ablation. No self-learning: one
-user's data is too thin for that.
+user's data is too thin for that. `report.summary()` holds these numbers as a dict, which `--json`
+prints for a panel (added later); `render()` prints the same dict as text.
 
 ## The router's part
 

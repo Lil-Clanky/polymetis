@@ -696,6 +696,17 @@ def test_cli_report(pm, tmp_path):
     assert text.endswith(f"Log: {tmp_path / 'data' / log.NAME}\n")
 
 
+def test_cli_report_prints_its_numbers_as_json(pm, tmp_path):
+    turn("Please merge my pull request", used=["github-pr-workflow"])
+    parser = argparse.ArgumentParser()
+    cli.setup_parser(parser)
+    out = io.StringIO()
+    assert cli.handle(parser.parse_args(["report", "--days", "7", "--json"]), out=out) == 0
+    data = json.loads(out.getvalue())
+    assert (data["days"], data["sessions"], data["turns"]) == (7, 1, 1)
+    assert data["most_loaded"] == {"github-pr-workflow": 1} and data["log"] == str(tmp_path / "data" / log.NAME)
+
+
 def test_cli_report_reads_the_log_when_its_older_file_cannot_be_read(pm, tmp_path):
     turn("Please merge my pull request")
     (tmp_path / "data" / (log.NAME + ".1")).mkdir()  # unreadable as a file on every system
@@ -713,6 +724,10 @@ def test_cli_report_says_when_it_cannot_read_the_log(pm, tmp_path):
     out = io.StringIO()
     assert cli.handle(parser.parse_args(["report"]), out=out) == 1
     assert "cannot read its log" in out.getvalue()
+    out = io.StringIO()
+    assert cli.handle(parser.parse_args(["report", "--json"]), out=out) == 1
+    problem = json.loads(out.getvalue())
+    assert "cannot read its log" in problem["error"] and problem["log"] == str(tmp_path / "data" / log.NAME)
 
 
 @pytest.mark.parametrize("days", ["0", "-1", "9" * 400])

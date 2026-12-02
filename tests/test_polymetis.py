@@ -594,6 +594,32 @@ def test_report_counts_levels_tips_and_loads():
     assert "Skills loaded: in 2 turns, 1 of them without a matching tip." in out and "z" not in out
 
 
+def test_report_summary_holds_the_numbers_of_its_text_in_json_types():
+    records = [rec(1, session="a", tip=["x"], tip_given=True, used_skills=["x"]),
+               rec(1, session="b", level="none", used_skills=["y"]),
+               rec(40, session="old", used_skills=["z"])]
+    catalogs = {"cli": ["x", "y", "never"]}
+    s = report.summary(records, catalogs=catalogs, now=NOW)
+    assert json.loads(json.dumps(s)) == s  # as a panel reads it back
+    assert (s["days"], s["sessions"], s["turns"], s["levels"]) == (30, 2, 2, {"lean": 1, "none": 1})
+    assert s["tips"] == {"matched": 1, "sent": 1, "loaded_with_tip": 1, "not_sent": 0, "loaded_without_tip": 0}
+    assert s["loaded"] == {"turns": 2, "without_matching_tip": 1} and s["most_loaded"] == {"x": 1, "y": 1}
+    assert s["unused"] == {"log_days": 0.0, "needs_days": 14, "skills": None}  # too little log to tell
+    assert s["comparison"] is None and s["ablation_proposal"] is None
+    assert report.as_text(s) == report.render(records, catalogs=catalogs, now=NOW)
+
+
+def test_report_summary_holds_the_comparison_and_the_proposal():
+    records = [rec(1, session="a"), rec(1, session="b", arm="ablation", level="none", tool_errors=2, outcome="failed")]
+    c = report.summary(records, now=NOW)["comparison"]
+    assert c["groups"]["ablation"] == {"sessions": 1, "turns": 1, "per_turn": {
+        "tool_errors": 2.0, "corrections": 0.0, "repeats": 0.0, "failed": 1.0, "tokens": 110.0}}
+    assert c["subagents"] is None and c["left_out"] == 0
+    records = [rec(30, answered_by=["m1"], arm=None), rec(2, session="b", answered_by=["m2"], arm=None)]
+    p = report.summary(records, now=NOW)["ablation_proposal"]
+    assert p["new_models"] == ["m2"] and p["share"] == 0.25 and p["command"].endswith(f'until: "{p["until"]}"}}\'')
+
+
 def test_report_proposes_unused_skills_only_with_enough_history():
     catalogs = {"cli": ["x", "y", "never"]}
     short = [rec(1, used_skills=["x"]), rec(3, used_skills=["y"])]
