@@ -3,8 +3,9 @@
 import hashlib
 import re
 
+from .catalog import Skill
 from .config import Settings
-from .search import words
+from .search import rank, scale, words
 
 TIP_RATIO = 0.5  # a second skill joins the tip when it scores at least this share of the best one
 # "no" and "nee" count unless they decline politely: "no thanks", "no worries", "nee hoor"
@@ -77,3 +78,36 @@ def hint(names) -> str:
     listed = ", ".join(names)
     return (f"<skill-hint>Relevant skill{'s' if len(names) > 1 else ''}: {listed}. "
             "Load one with skill_view if you need it.</skill-hint>")
+
+
+def _level_why(s: Settings, level: str, reason: str, top: float) -> str:
+    if reason.startswith("platform:"):
+        return f"platform_levels gives the platform {reason[len('platform:'):]} the level {level}."
+    if reason == "match":
+        return f"The best skill scores {top:.2f}, at least min_score {s.min_score:g}, so the session is lean."
+    return (f"No skill scores min_score {s.min_score:g} or more, so the session starts at none and gets no tips, "
+            "until a later message matches a skill once.")
+
+
+def explain(message: str, skills, settings: Settings | None = None, *, platform: str = "") -> dict:
+    """What Polymetis decides for ``message`` as the first turn of a new session with this skill index, and why, in
+    JSON types; it writes and logs nothing. ``skills`` holds ``catalog.Skill`` objects, or rows as an
+    ``index-<platform>.json`` file holds them: a ``name``, and optionally a ``description`` and a ``category``.
+    ``platform`` is Hermes's name for it, in lower case. A later turn keeps the session's level, a session in an
+    ablation's ``ablation`` group gets ``none``, and a message with image parts gets no tip: explain does not
+    know these."""
+    s = settings or Settings()
+    skills = tuple(row if isinstance(row, Skill) else Skill(**row) for row in skills)
+    candidates = rank("" if is_internal(message) else message, skills, pin=s.pin, block=s.block)
+    top = max((score for _, score in candidates), default=float("-inf"))  # as hooks._search: none stays below 0
+    level, reason = session_level(s, platform=platform, top=top)
+    named = tip(s, candidates) if level != "none" else []
+    ranked = []
+    for name, score in candidates:
+        why = ("tip" if name in named else "level_none" if level == "none" else
+               "below_min_score" if score < s.min_score else
+               "below_half_of_best" if score < TIP_RATIO * top else "over_max_tips")
+        ranked.append({"name": name, "score": score, "pinned": name in s.pin, "why": why})
+    return {"skills": ranked, "level": level, "level_reason": reason, "level_why": _level_why(s, level, reason, top),
+            "tip": named, "tip_given": "tips" in s.apply and bool(named), "min_score": s.min_score,
+            "max_tips": s.max_tips, "scale": scale(sum(skill.name not in s.block for skill in skills))}
