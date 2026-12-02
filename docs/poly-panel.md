@@ -25,14 +25,24 @@ With the setting `log` off, Polymetis writes only `status.json`.
 Polymetis uses the standard library only. A panel in another process, such as Hermes's dashboard, can import it from the plugin's folder, `<HERMES_HOME>/plugins/polymetis/` for an install with `hermes plugins install`:
 
 ```python
-import importlib.util, sys
-root = hermes_home / "plugins" / "polymetis"
-spec = importlib.util.spec_from_file_location("polymetis_panel", root / "__init__.py",
-                                              submodule_search_locations=[str(root)])
-module = sys.modules[spec.name] = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(module)
-from polymetis_panel import catalog, config, decide, log, report, search
+import hashlib, importlib, importlib.util, sys
+
+def import_polymetis(root, *names):
+    """Polymetis's modules `names` from its plugin folder `root`, imported afresh under a package name of that
+    folder's own."""
+    package = "polymetis_panel_" + hashlib.sha256(str(root).encode("utf-8")).hexdigest()[:12]
+    for key in [k for k in sys.modules if k == package or k.startswith(package + ".")]:
+        del sys.modules[key]  # an earlier import from this folder, which holds the code from before an update
+    spec = importlib.util.spec_from_file_location(package, root / "__init__.py",
+                                                  submodule_search_locations=[str(root)])
+    sys.modules[package] = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(sys.modules[package])
+    return [importlib.import_module(f"{package}.{name}") for name in names]
+
+decide, report = import_polymetis(hermes_home / "plugins" / "polymetis", "decide", "report")
 ```
+
+Import once per profile, and again after an update of the plugin, such as `hermes plugins update polymetis`. Python keeps the modules it imported: without a fresh import a panel runs the code from before the update. Each plugin folder gets a package name of its own, so two profiles never share a module. `test_the_import_recipe_gives_each_plugin_folder_its_own_code` runs this recipe as written.
 
 An import registers no hooks and writes nothing; only `register()`, which Hermes calls, does that. In a process where Hermes loaded the plugin, it is `sys.modules["hermes_plugins.polymetis"]`, or with a suffix `__home_<12 hex>` for a second profile in the same process.
 
@@ -104,7 +114,7 @@ What `explain` does not know: a later turn keeps its session's level; a session 
 
 ## report.summary and `hermes polymetis report --json`
 
-`report.summary(log.read(path), days=30, catalogs=None)` returns the report's numbers for the last `days` days. `catalogs` maps a platform to its skill names, as `index-<platform>.json` holds them; with it, `unused` names the skills no turn loaded. `hermes polymetis report --json [--days N]` prints the same object with the log's path under `log`. When it cannot read the log it prints `{"error": "Polymetis cannot read its log (<error type>)", "log": "<path>"}` and exits with 1.
+`report.summary(log.read(path), days=30, catalogs=None)` returns the report's numbers for the last `days` days. `catalogs` maps a platform to a list of its skill names, as `hermes polymetis report` builds it: `[row["name"] for row in rows]` for the rows of each `index-<platform>.json`, never the rows themselves. With it, `unused` names the skills no turn loaded. `hermes polymetis report --json [--days N]` prints the same object with the log's path under `log`. When it cannot read the log it prints `{"error": "Polymetis cannot read its log (<error type>)", "log": "<path>"}` and exits with 1.
 
 Prefer the import: every `hermes` command loads all of Hermes's plugins, and Polymetis writes its entry to `status.json` at each load. Do not run `hermes` commands in a loop.
 
@@ -152,16 +162,16 @@ Prefer the import: every `hermes` command loads all of Hermes's plugins, and Pol
 | `pid`, `ppid` | The process that loaded Polymetis, and its parent |
 | `version` | Polymetis's version, from the `plugin.yaml` of the code that runs. A newer version on disk means the process has not loaded the update yet. |
 | `loaded_at` | Unix time when Hermes last loaded the plugin in this process |
-| `updated_at` | Unix time when this entry last changed. It is no heartbeat: a quiet process writes nothing. |
+| `updated_at` | Unix time when this process last wrote its entry: when it changed, and at a turn's start once it is 3.5 days old. It is no heartbeat: a process that starts no turn writes nothing. |
 | `serving` | Whether the process has started a turn since the load. A `hermes` command never does. |
 | `ablation_ready` | Whether the load added what an ablation needs: an `llm_request` middleware, while which Hermes copies every request, and a `pre_tool_call` hook |
 | `ablation` | `off`: no ablation set, or one with a problem. `waiting`: set, but the process loaded the plugin before; it starts at the next load. `running`: it runs in this process. `ended`: its day `until` has passed. With `ended` or `off` and `ablation_ready` true, the middleware stays until the next load, so a restart ends the copying. |
 | `settings` | The settings in effect in this process, as `Settings.to_mapping()`: a wrong value shows its default |
 | `problems` | `{"key", "message"}` per problem of the settings, as `config.parse_settings` names them, never with the value; and `local_tools` when `local_tools` is on and none of the process's requests went to the provider `polytropos-router` |
 
-Polymetis writes its entry when Hermes loads the plugin, and at the start of a turn when anything in it changed, also with `log` off. When Hermes unloads the plugin, as `hermes plugins disable` does in a running gateway, the entry goes. A process that ends leaves its entry: Hermes ends its processes past `atexit`. Entries of other processes stay for 7 days after their last change; at most 32 stay, those with `serving` first, then the newest.
+Polymetis writes its entry when Hermes loads the plugin, and at the start of a turn when anything in it changed or it is 3.5 days old, also with `log` off. When Hermes unloads the plugin, as `hermes plugins disable` does in a running gateway, the entry goes. A process that ends leaves its entry: Hermes ends its processes past `atexit`. Entries of other processes stay for 7 days after their last write; at most 32 stay, those with `serving` first, then the newest.
 
-Which entry is the gateway's: take the entry whose `pid` is the pid of the gateway that serves the profile, as Hermes reports it (`gateway.pid` or `gateway_state.json` in the profile's home, or the multiplexer's process for a served profile), or whose `ppid` is, when `plugins.isolation` runs plugins in a host process. Without a match, that gateway has not loaded this Polymetis: it is disabled there, it was enabled while no gateway answered, the gateway runs a Polymetis from before `status.json`, or two processes wrote at the same moment and the gateway's entry comes back at its next turn. Do not test a pid with `os.kill(pid, 0)`: on Windows that ends the process.
+Which entry is the gateway's: take the entry whose `pid` is the pid of the gateway that serves the profile, as Hermes reports it (`gateway.pid` or `gateway_state.json` in the profile's home, or the multiplexer's process for a served profile), or whose `ppid` is, when `plugins.isolation` runs plugins in a host process. Without a match, that gateway has not loaded this Polymetis: it is disabled there, it was enabled while no gateway answered, or the gateway runs a Polymetis from before `status.json`. Or its entry dropped out, and comes back at the gateway's next turn: two processes wrote at the same moment; the gateway started no turn for 7 days; or 32 processes that loaded the plugin after the gateway, such as `hermes` commands, wrote the file before the gateway's first turn. Do not test a pid with `os.kill(pid, 0)`: on Windows that ends the process.
 
 ## live.json
 
@@ -185,10 +195,10 @@ Which entry is the gateway's: take the entry whose `pid` is the pid of the gatew
 
 The process that runs a turn writes its entry at the turn's start, while `log` is on; nothing is written at a turn's end.
 
-- `decisions`: the process's last 10 decisions, newest first, each with the fields of a log line as the turn starts. `outcome` is `null`, `time` is the start, and what the turn has not done yet is empty or 0: `answered_by`, `used_skills`, `used_tools`, `tool_errors`, `api_calls`, `tokens_in`, `tokens_out`, `local`, `offered_skills` and `offered_tools`. `provider` is the one of the session's previous request. On the first turn of a platform without a saved index, `level` is `null` until the turn's first request; the log line then has the level.
+- `decisions`: the process's last 10 decisions, newest first, each with the fields of a log line as the turn starts. `outcome` is `null`, `time` is the start, and what the turn has not done yet is empty or 0: `answered_by`, `used_skills`, `used_tools`, `tool_errors`, `api_calls`, `tokens_in` and `tokens_out`; `local`, `offered_skills` and `offered_tools` are `null`. `provider` is the one of the session's previous request. On the first turn of a platform without a saved index, `level` is `null` until the turn's first request; the log line then has the level.
 - `sessions`: the sessions the process has open, newest first, at most 64, without those Hermes closed, as at `/new`. `busy` says whether a turn was in progress at the write; `arm` is the ablation group; `chosen` holds the skills a `lean` local request keeps.
 
-A decision and its log line share `session` and `turn`, and `turn_id` when Hermes gave the turn an id. Once the log has the line, the turn has ended: show the line. An entry stays for a day after its last write, and goes when Hermes unloads the plugin. Show `live.json` only for a process whose entry in `status.json` has `log` on.
+Join a decision to its log line on `turn_id` when it is not `null`, else on `chat` and `turn`. Not on `session`: a compression during the turn moves the session to a new id, and its line has the new one, while `chat` stays. A line holds the settings its turn started with, as its decision does. Once the log has the line, the turn has ended: show the line. An entry stays for a day after its last write, and goes when Hermes unloads the plugin. Show `live.json` only for a process whose entry in `status.json` has `log` on.
 
 ## The log
 

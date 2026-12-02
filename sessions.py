@@ -8,6 +8,7 @@ from collections import Counter, OrderedDict, deque
 from dataclasses import dataclass, field
 
 from .catalog import Skill, text_of
+from .config import Settings
 
 MAX_SESSIONS = 256
 MAX_FINGERPRINTS = 1024
@@ -18,6 +19,7 @@ MAX_DECIDED = 10  # the decisions live.json shows
 class Turn:
     turn_id: str
     number: int
+    settings: Settings = field(default_factory=Settings)  # as the turn started: its decisions and log line follow them
     started: float = field(default_factory=lambda: time.monotonic())
     seen: float = field(default_factory=lambda: time.monotonic())  # the turn's last hook: its end, if Hermes never ends it
     failed: bool = False  # the turn's last request failed

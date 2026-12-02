@@ -294,7 +294,7 @@ def on_pre_llm_call(session_id: str = "", turn_id: str = "", user_message: Any =
         session.chosen = tuple(n for n in session.chosen if n not in s.block)  # a block counts from the next turn
         session.turns += 1
         session.text, session.closed = text, False
-        session.current = turn = Turn(turn_id=turn_id or "", number=session.turns)
+        session.current = turn = Turn(turn_id=turn_id or "", number=session.turns, settings=s)
         turn.correction = session.turns > 1 and decide.is_correction(text)
         turn.repeat = decide.is_repeat(session.last_text, text)
         _search(s, session, turn)
@@ -307,7 +307,7 @@ def on_pre_llm_call(session_id: str = "", turn_id: str = "", user_message: Any =
             turn.tip_given = True
             out = {"context": decide.hint(turn.tip)}
         if s.log:  # for live.json, as the turn starts; a copy, as the turn's lists grow
-            STORE.decided.append(copy.deepcopy(_record(session, turn, s, None)))
+            STORE.decided.append(copy.deepcopy(_record(session, turn, None)))
     if stale is not None and s.log:
         log.write(log_path(), stale)
     _publish_status()
@@ -349,7 +349,7 @@ def on_pre_api_request(session_id: str = "", turn_id: str = "", platform: str = 
         turn.offered_tools = _count(tools) if isinstance(tools, list) else \
             tool_count if isinstance(tool_count, int) else None
         if session.level is None:  # no index was known when the turn began; decide with this one
-            _search(_settings, session, turn)
+            _search(turn.settings, session, turn)
         if known and first and found is None and session.level_reason in ("match", "no_match"):
             # no index in the session's own request, as with skills off: a level from ranking does not fit it
             session.level, session.level_reason, session.chosen = "none", "no_index", ()
@@ -414,9 +414,10 @@ def on_post_tool_call(tool_name: str = "", args: Any = None, result: Any = None,
             turn.used_skills.append(name)
 
 
-def _record(session: Session, turn: Turn, s: Settings, outcome: str, end: float | None = None) -> dict:
-    """The turn's log line; ``end`` is the monotonic time the turn ended, by default now."""
-    now = time.monotonic()
+def _record(session: Session, turn: Turn, outcome: str | None, end: float | None = None) -> dict:
+    """The turn's log line, with the settings the turn started with, which another turn's start may have changed
+    since; ``end`` is the monotonic time the turn ended, by default now."""
+    s, now = turn.settings, time.monotonic()
     end = now if end is None else end
     return {
         "time": round(time.time() - (now - end), 3), "session": session.key, "chat": session.chat or session.key,
@@ -438,7 +439,7 @@ def _finish(session: Session, turn: Turn, outcome: str, end: float | None = None
     """End the session's turn in progress; its text stays until the next turn, for the repeat signal."""
     session.current = None
     session.last_text, session.text = session.text, ""
-    return _record(session, turn, _settings, outcome, end)
+    return _record(session, turn, outcome, end)
 
 
 def _carry_on(session: Session, record: dict) -> None:
@@ -552,16 +553,18 @@ def on_pre_tool_call(tool_name: str = "", session_id: str = "", turn_id: str = "
 def shape_local(request: Any, slot: Any) -> dict | None:
     """The router's ``local_request`` hook: the session's fixed variant for a local model, one step
     smaller at a time while it does not fit the model's window."""
-    s = _settings
     fits = slot.get("fits") if isinstance(slot, dict) else None
-    if "local_tools" not in s.apply or not isinstance(request, dict) or not callable(fits):
+    if not isinstance(request, dict) or not callable(fits):
         return None
     found = STORE.session_of(request.get("messages"))
     if found is None:
         return None
     _, session = found
     with STORE.lock:
+        s = session.current.settings if session.current is not None else _settings  # those its log line names
         level, chosen = session.level or "full", session.chosen
+    if "local_tools" not in s.apply:
+        return None
     # outside the lock, which other sessions' hooks wait for: the variants of a big request take a while
     name, shaped = shape.fit(request, level, fits, skills=chosen, local_tools=s.local_tools)
     with STORE.lock:

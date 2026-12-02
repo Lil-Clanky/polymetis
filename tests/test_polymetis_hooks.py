@@ -104,6 +104,35 @@ def test_a_log_line_holds_the_settings_of_its_decision_and_the_hashed_turn_id(pm
     assert rec["turn_id"] == hashlib.sha256(b"t").hexdigest()[:16] == decide.turn_key("t")
 
 
+def test_a_turn_and_its_line_keep_the_settings_it_started_with(pm, tmp_path):
+    pm["apply"] = ["tips", "local_tools"]
+    turn("Please merge my pull request")  # the platform's index is known from here on
+    text = "Merge the other pull request too"
+    hooks.on_pre_llm_call(session_id="a", turn_id="ta", user_message=text, platform="cli", model="m",
+                          conversation_history=[], is_first_turn=True)
+    pm.update({"min_score": 9.0, "max_tips": 0, "apply": []})  # the user tunes while that turn runs
+    start("Draw some ascii art", session="b")  # another chat's turn starts and reads the new settings
+    api(messages(text), session="a")
+    assert hooks.shape_local(router_request(text), {"fits": lambda r: True})["variant"] == "lean"
+    hooks.on_session_end(session_id="a", turn_id="ta", completed=True)
+    line = records(tmp_path)[-1]
+    assert (line["turn_id"], line["tip"], line["tip_given"], line["local"]) == \
+        (decide.turn_key("ta"), ["github-pr-workflow"], True, "lean")
+    assert (line["apply"], line["min_score"], line["max_tips"]) == (["local_tools", "tips"], 1.0, 2)
+    started = next(d for d in live(tmp_path)["decisions"] if d["turn_id"] == line["turn_id"])
+    keys = ("apply", "min_score", "max_tips", "pin", "tip", "tip_given")
+    assert {k: started[k] for k in keys} == {k: line[k] for k in keys}
+
+
+def test_a_failed_turn_logged_at_the_next_start_keeps_its_own_settings(pm, tmp_path):
+    start("Please merge my pull request")
+    fail(retryable=False)  # Hermes gives up and ends the turn without on_session_end
+    pm["min_score"] = 7.0
+    hooks.on_pre_llm_call(session_id="s1", turn_id="t2", user_message="Again", platform="cli", model="m",
+                          is_first_turn=False)
+    assert [(r["outcome"], r["min_score"]) for r in records(tmp_path)] == [("failed", 1.0)]
+
+
 def test_files_hold_no_message_text_and_only_the_user_can_read_them(pm, tmp_path):
     turn(f"Please merge my pull request {SECRET}")
     turn(f"{SECRET} again, merge it")

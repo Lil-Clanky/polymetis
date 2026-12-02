@@ -39,14 +39,16 @@ def entries(path: Path) -> list[dict]:
 
 def put(path: Path, entry: dict, *, keep: float) -> bool:
     """Put this process's ``entry`` in the file in place of the one it had, unless that one is the same apart from
-    ``updated_at``. The entries of other processes stay while they changed in the last ``keep`` seconds: those
-    with ``serving`` first, then the newest, at most MAX_ENTRIES. Returns whether it wrote the file.
+    ``updated_at`` and younger than ``keep / 2``, so that a process that writes now and then keeps its entry. The
+    entries of other processes stay while they were written in the last ``keep`` seconds: those with ``serving``
+    first, then the newest, at most MAX_ENTRIES. Returns whether it wrote the file.
     shortcut: two processes that write at the same moment can drop each other's entry until they write again,
     at their next turn; a lock file is the upgrade if a panel misses entries."""
     entry = json.loads(json.dumps(entry))  # as a reader gets it back, to compare
     found = entries(path)
     mine = next((e for e in found if e["pid"] == entry["pid"]), None)
-    if mine is not None and {**mine, "updated_at": 0} == {**entry, "updated_at": 0}:
+    if mine is not None and {**mine, "updated_at": 0} == {**entry, "updated_at": 0} \
+            and entry["updated_at"] - mine["updated_at"] < keep / 2:
         return False
     now = entry["updated_at"]
     kept = [e for e in found if e["pid"] != entry["pid"] and now - e["updated_at"] <= keep]

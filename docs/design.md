@@ -158,7 +158,7 @@ never message text:
 started with, which a compression can change), `turn`, `turn_id` (16 hex characters of a SHA-256 of Hermes's
 turn id, added later for panels), `platform`,
 `provider`, `model`, `answered_by`, `level`, `level_reason`, `arm`, `apply`, `min_score`, `max_tips`, `pin`
-(the last three added later), `offered_skills`,
+(the settings the turn started with, which it keeps; the last three added later), `offered_skills`,
 `offered_tools`, `candidates` (top 5 with scores), `tip`, `tip_given`, `local` (the variant prepared
 for a local model), `chosen` (the session's skills for a `lean` local request), `used_skills`, `used_tools`, `tool_errors`, `api_calls`, `tokens_in`,
 `tokens_out`, `duration_ms`, `outcome`, `correction`, `repeat`.
@@ -169,7 +169,8 @@ shares most of its words with the one before. Only the boolean is logged.
 
 Added later for panels, beside the log: `status.json`, one entry per process that loaded the plugin
 (version, load time, whether an ablation can run in it, the settings in effect and their problems),
-written at each load and when it changes, also with `log` off; and `live.json`, per process the last
+written at each load and at a turn's start when it changed or is 3.5 days old, also with `log` off; and
+`live.json`, per process the last
 decisions as their turns started and the open sessions, written at each turn's start while `log` is on.
 `docs/poly-panel.md` gives their formats, and the functions a panel may import, such as
 `decide.explain`.

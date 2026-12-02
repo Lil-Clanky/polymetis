@@ -5,6 +5,8 @@ import hashlib
 import inspect
 import json
 import os
+import shutil
+import sys
 import threading
 import time
 from pathlib import Path
@@ -469,6 +471,30 @@ def test_the_functions_a_panel_may_import_keep_their_parameters():
     assert _params(report.summary) == ["all_records", "*days", "*catalogs", "*now"]
 
 
+def test_the_import_recipe_gives_each_plugin_folder_its_own_code(tmp_path):
+    """docs/poly-panel.md's recipe as written: for two profiles, and again after an update on disk."""
+    root = Path(decide.__file__).parent
+    doc = (root / "docs" / "poly-panel.md").read_text(encoding="utf-8")
+    recipe = doc.split("## Importing Polymetis's code", 1)[1].split("```python\n", 1)[1].split("```", 1)[0]
+    mine, older = (tmp_path / home / "plugins" / "polymetis" for home in ("a", "b"))
+    for folder in (mine, older):
+        shutil.copytree(root, folder, ignore=shutil.ignore_patterns(".*", "__pycache__", "docs", "evals", "tests"))
+    current = (older / "decide.py").read_text(encoding="utf-8")
+    (older / "decide.py").write_text(current.replace("def explain(", "def _explain("), encoding="utf-8")
+    space = {"hermes_home": tmp_path / "a"}
+    try:
+        exec(recipe, space)
+        old, = space["import_polymetis"](older, "decide")
+        assert hasattr(space["decide"], "explain") and not hasattr(old, "explain")
+        assert (Path(space["decide"].__file__).parent, Path(old.__file__).parent) == (mine, older)
+        (older / "decide.py").write_text(current, encoding="utf-8")  # the update
+        new, = space["import_polymetis"](older, "decide")
+        assert hasattr(new, "explain") and hasattr(space["report"], "summary")
+    finally:
+        for key in [k for k in sys.modules if k.startswith("polymetis_panel_")]:
+            del sys.modules[key]
+
+
 # --- request variants ---
 
 def request(user="Merge my PR\n\n" + decide.hint(["github-pr-workflow"])):
@@ -649,6 +675,16 @@ def test_a_status_file_keeps_the_entries_of_other_processes_for_a_while(tmp_path
     assert files.entries(path) == [] and files.put(path, {"pid": 9, "updated_at": now, "serving": True}, keep=week)
     path.write_text(json.dumps({"format": files.FORMAT + 1, "processes": [{"pid": 5, "updated_at": now}]}))
     assert files.entries(path) == []  # a format this Polymetis does not know
+
+
+def test_a_process_renews_its_unchanged_entry_before_others_drop_it(tmp_path):
+    path, now, week = tmp_path / "status.json", time.time(), 7 * DAY
+    gateway = {"pid": 1, "serving": True}
+    assert files.put(path, {**gateway, "updated_at": now}, keep=week)
+    assert not files.put(path, {**gateway, "updated_at": now + 3 * DAY}, keep=week)  # unchanged and young
+    assert files.put(path, {**gateway, "updated_at": now + 4 * DAY}, keep=week)  # unchanged, but half a week old
+    files.put(path, {"pid": 2, "updated_at": now + 10 * DAY, "serving": False}, keep=week)  # a `hermes` command
+    assert [e["pid"] for e in files.entries(path)] == [1, 2]
 
 
 # --- the report ---
