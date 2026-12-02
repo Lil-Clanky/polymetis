@@ -76,7 +76,7 @@ A skill's score is the sum over the message's distinct search words of what each
 
 ## decide.explain
 
-`decide.explain(message, skills, settings, platform="telegram")` decides as Polymetis does on the first turn of a new session with this index, and writes and logs nothing. `skills` holds `catalog.Skill` objects or the rows of an `index-<platform>.json` file. `settings` is a `config.Settings`, such as the first value of `config.parse_mapping(draft)`; `None` means the defaults. `platform` is Hermes's platform name, in lower case. It returns, in JSON types:
+`decide.explain(message, skills, settings=None, *, platform="")` decides as Polymetis does on the first turn of a new session with this index, and writes and logs nothing. `skills` holds `catalog.Skill` objects or the rows of an `index-<platform>.json` file. `settings` is a `config.Settings`, such as the first value of `config.parse_mapping(draft)`; `None` means the defaults. `platform` is Hermes's platform name, in lower case, such as `telegram`. It returns, in JSON types:
 
 ```json
 {
