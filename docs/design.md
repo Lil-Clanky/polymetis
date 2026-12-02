@@ -167,6 +167,13 @@ for a local model), `chosen` (the session's skills for a `lean` local request), 
 text: a reply that starts with "no", "actually", "nee", "klopt niet" and the like, or a message that
 shares most of its words with the one before. Only the boolean is logged.
 
+Added later for panels, beside the log: `status.json`, one entry per process that loaded the plugin
+(version, load time, whether an ablation can run in it, the settings in effect and their problems),
+written at each load and when it changes, also with `log` off; and `live.json`, per process the last
+decisions as their turns started and the open sessions, written at each turn's start while `log` is on.
+`docs/poly-panel.md` gives their formats, and the functions a panel may import, such as
+`decide.explain`.
+
 ## Report
 
 `hermes polymetis report [--days N]` reads the log and prints counts and proposals, never changes:

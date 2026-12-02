@@ -3,6 +3,7 @@
 Every hook catches its own errors: a failing Polymetis must never stop a turn.
 """
 
+import copy
 import dataclasses
 import functools
 import json
@@ -14,7 +15,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
-from . import decide, log, shape
+from . import decide, files, log, shape
 from .catalog import Skill, parse_index, text_of
 from .config import LEVELS, Settings, parse_settings
 from .search import rank
@@ -23,6 +24,22 @@ from .sessions import Session, Store, Turn
 logger = logging.getLogger("hermes_plugins.polymetis")
 STORE = Store()
 FOLDER = "agent-plugin-polymetis-1717164d"  # the name Hermes gives this plugin's data folder
+STATUS, LIVE = "status.json", "live.json"
+KEEP_STATUS, KEEP_LIVE = 7 * 86400, 86400  # how long an entry of a process that stopped writing stays
+MAX_LIVE_SESSIONS = 64
+ROUTER = "polytropos-router"  # the provider that Hermes names for the requests polytropos-router takes
+
+
+def _version() -> str | None:
+    try:
+        text = Path(__file__).with_name("plugin.yaml").read_text(encoding="utf-8")
+    except OSError:
+        return None
+    found = re.search(r"^version:\s*[\"']?([^\"'\s#]+)", text, re.M)
+    return found.group(1) if found else None
+
+
+VERSION = _version()  # from plugin.yaml, as Hermes shows it
 
 
 def _default_data_dir() -> Path:
@@ -37,7 +54,9 @@ def _default_data_dir() -> Path:
 _get_config: Callable[[str, Any], Any] = lambda key, default=None: default  # noqa: E731
 _data_dir: Callable[[], Path] = _default_data_dir
 _settings = Settings()
+_problems: list[str] = []  # those of the last settings read
 ablation_ready = False  # register() sets it when it added the llm_request middleware that an ablation needs
+loaded_at: float | None = None  # when register() last ran in this process
 _files_lock = threading.Lock()
 _saved: dict[Path, tuple] = {}  # the index last written to each file
 _TOOL_NAME = re.compile(r"[A-Za-z0-9_.:-]{1,64}")
@@ -60,9 +79,9 @@ def log_path() -> Path:
 
 
 def _refresh_settings() -> Settings:
-    global _settings
-    _settings, problems = parse_settings(_get_config)
-    for problem in problems:
+    global _settings, _problems
+    _settings, _problems = parse_settings(_get_config)
+    for problem in _problems:
         _warn_once(problem)
     return _settings
 
@@ -106,23 +125,82 @@ def _catalog(session: Session) -> tuple | None:
 def _save_catalog(platform: str, skills: tuple) -> None:
     with STORE.lock:
         STORE.catalogs[platform] = skills
-    if not _settings.log:  # the same switch as the log: Polymetis writes no file with it off
+    if not _settings.log:  # the same switch as the log: with it off, Polymetis writes only status.json
         return
     path = _catalog_file(platform)
     with _files_lock:  # the sessions of one platform can send their index at the same time
         if _saved.get(path) == skills:
             return
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")  # the gateway and a CLI may share the folder
-        try:
-            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                json.dump([dataclasses.asdict(s) for s in skills], handle)
-            os.replace(tmp, path)  # Windows refuses while another process reads the file; a later request tries again
-        except OSError:
-            tmp.unlink(missing_ok=True)
-            raise
+        files.write_json(path, [dataclasses.asdict(s) for s in skills])
         _saved[path] = skills
+
+
+def _ablation_state(s: Settings) -> str:
+    if s.ablation_share <= 0:
+        return "off"
+    if not s.ablation_active():
+        return "ended"
+    return "running" if ablation_ready else "waiting"  # it starts when Hermes loads the plugin again
+
+
+def _status_entry() -> dict:
+    s, problems = _settings, list(_problems)
+    sessions = STORE.sessions()
+    providers = {session.provider for session in sessions if session.provider}
+    if "local_tools" in s.apply and providers and ROUTER not in providers:
+        problems.append(f"local_tools: no request of this process went to {ROUTER}, so no local model gets a "
+                        "smaller request")
+    # ppid: with plugins.isolation set, Hermes runs plugins in a host process that the gateway started
+    return {"pid": os.getpid(), "ppid": os.getppid(), "version": VERSION, "loaded_at": loaded_at,
+            "updated_at": round(time.time(), 3), "serving": bool(sessions), "ablation_ready": ablation_ready,
+            "ablation": _ablation_state(s), "settings": s.to_mapping(),
+            "problems": [{"key": key, "message": message} for key, _, message in (p.partition(": ") for p in problems)]}
+
+
+@_safe
+def _publish_status() -> None:
+    """status.json: what this process loaded and the settings it runs with, also while ``log`` is off."""
+    with _files_lock:  # a later state is written last
+        with STORE.lock:
+            entry = _status_entry()
+        files.put(_data_dir() / STATUS, entry, keep=KEEP_STATUS)
+
+
+def _live_session(session: Session) -> dict:
+    return {"session": session.key, "chat": session.chat or session.key, "platform": session.platform,
+            "model": session.model, "level": session.level, "level_reason": session.level_reason, "arm": session.arm,
+            "chosen": list(session.chosen), "turns": session.turns, "busy": session.current is not None}
+
+
+@_safe
+def _publish_live() -> None:
+    """live.json: this process's newest decisions as their turns started, and its open sessions; names, scores and
+    counts only, as in the log."""
+    if not _settings.log:
+        return
+    with _files_lock:  # a later state is written last
+        with STORE.lock:
+            entry = {"pid": os.getpid(), "updated_at": round(time.time(), 3), "decisions": list(reversed(STORE.decided)),
+                     "sessions": [_live_session(s) for s in STORE.sessions() if not s.closed][:MAX_LIVE_SESSIONS]}
+        files.put(_data_dir() / LIVE, entry, keep=KEEP_LIVE)
+
+
+@_safe
+def loaded() -> None:
+    """register() calls this last, so that status.json shows this process with what register() added."""
+    global loaded_at
+    loaded_at = round(time.time(), 3)
+    _publish_status()
+
+
+@_safe
+def unloaded() -> None:
+    """Hermes unloads the plugin, as when ``hermes plugins disable`` reloads the gateway's plugins: this process
+    leaves status.json and live.json. A process that ends keeps its entries, as Hermes ends its processes past
+    ``atexit``."""
+    with _files_lock:
+        for name in (STATUS, LIVE):
+            files.drop(_data_dir() / name, os.getpid())
 
 
 def _turn(session: Session | None, turn_id: Any) -> Turn | None:
@@ -215,7 +293,7 @@ def on_pre_llm_call(session_id: str = "", turn_id: str = "", user_message: Any =
             text = ""
         session.chosen = tuple(n for n in session.chosen if n not in s.block)  # a block counts from the next turn
         session.turns += 1
-        session.text = text
+        session.text, session.closed = text, False
         session.current = turn = Turn(turn_id=turn_id or "", number=session.turns)
         turn.correction = session.turns > 1 and decide.is_correction(text)
         turn.repeat = decide.is_repeat(session.last_text, text)
@@ -228,8 +306,12 @@ def on_pre_llm_call(session_id: str = "", turn_id: str = "", user_message: Any =
                 and not isinstance(parts, list):
             turn.tip_given = True
             out = {"context": decide.hint(turn.tip)}
+        if s.log:  # for live.json, as the turn starts; a copy, as the turn's lists grow
+            STORE.decided.append(copy.deepcopy(_record(session, turn, s, None)))
     if stale is not None and s.log:
         log.write(log_path(), stale)
+    _publish_status()
+    _publish_live()
     return out
 
 
@@ -413,6 +495,8 @@ def on_session_finalize(session_id: str = "", **kwargs) -> None:
     ends its processes past ``atexit``."""
     session = STORE.get(session_id) if session_id else None
     with STORE.lock:
+        if session is not None:
+            session.closed = True
         turn = session.current if session is not None else None
         if turn is None:
             return

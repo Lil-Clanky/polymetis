@@ -13,7 +13,7 @@ import pytest
 import yaml
 from polymetis_data import INDEX, ONESHOT, TOOLS
 
-from polymetis import catalog, config, decide, log, report, search, shape
+from polymetis import catalog, config, decide, files, log, report, search, shape
 from polymetis.catalog import Skill
 from polymetis.config import Settings, parse_mapping, parse_settings
 
@@ -45,9 +45,13 @@ def test_settings_read_every_key():
 
 
 @pytest.mark.parametrize("value", ["2027-01-05", "2027-01-05 23:59:00", "'2027-01-05'"])
-def test_settings_take_a_yaml_date(value):
-    s, problems = settings(**{"ablation.until": yaml.safe_load(f"until: {value}")["until"]})
-    assert s.ablation_until == datetime.date(2027, 1, 5) and problems == []
+def test_settings_take_a_yaml_date_and_name_one_without_quotes(value):
+    s, problems = settings(**{"ablation.share": 0.25, "ablation.until": yaml.safe_load(f"until: {value}")["until"]})
+    assert s.ablation_until == datetime.date(2027, 1, 5) and s.ablation_share == 0.25  # the ablation runs
+    # Hermes copies its config through JSON for every new session, and a YAML date breaks that
+    assert problems == ([] if value.startswith("'") else [
+        'ablation.until: put the date in quotes, as in "2026-12-31": Hermes copies its config through JSON for every '
+        "new session, and a date without quotes makes every new session fail"])
 
 
 def test_a_bad_value_keeps_its_default_and_the_problem_never_quotes_the_value():
@@ -453,8 +457,11 @@ def test_the_functions_a_panel_may_import_keep_their_parameters():
     assert _params(search.rank) == ["query", "skills", "*pin", "*block", "*limit"]
     assert _params(search.scale) == ["count"]
     assert _params(decide.tip) == ["settings", "candidates"]
+    assert _params(decide.session_level) == ["settings", "*platform", "*top"]
     assert _params(decide.explain) == ["message", "skills", "settings", "*platform"]
     assert _params(decide.turn_key) == ["turn_id"]
+    assert _params(decide.session_key) == ["session_id"]
+    assert _params(report.as_text) == ["s"]
     assert _params(config.parse_settings) == ["get"]
     assert _params(config.parse_mapping) == ["values"]
     assert _params(catalog.parse_index) == ["system_text"]
@@ -620,6 +627,28 @@ def test_log_finds_the_last_record_of_a_session(tmp_path, monkeypatch):
 
 def test_reading_a_missing_log_is_empty(tmp_path):
     assert log.read(tmp_path / log.NAME) == []
+
+
+# --- status.json and live.json ---
+
+def test_a_status_file_keeps_the_entries_of_other_processes_for_a_while(tmp_path):
+    path, now, week = tmp_path / "status.json", time.time(), 7 * DAY
+    files.write_json(path, {"format": files.FORMAT, "processes": [
+        {"pid": 1, "updated_at": now - 3600, "serving": True},  # a gateway, quiet for an hour
+        {"pid": 2, "updated_at": now - 8 * DAY, "serving": True},  # stopped long ago
+        {"pid": "3", "updated_at": now}, "junk"]})
+    assert files.put(path, {"pid": 9, "updated_at": now, "serving": False, "x": 1}, keep=week)
+    assert [e["pid"] for e in files.entries(path)] == [1, 9]  # those that ran turns first
+    assert not files.put(path, {"pid": 9, "updated_at": now + 60, "serving": False, "x": 1}, keep=week)  # the same
+    assert files.put(path, {"pid": 9, "updated_at": now + 60, "serving": False, "x": 2}, keep=week)
+    for i in range(files.MAX_ENTRIES):  # as many hermes commands, each of which loads the plugin
+        files.put(path, {"pid": 100 + i, "updated_at": now + 100 + i, "serving": False}, keep=week)
+    pids = [e["pid"] for e in files.entries(path)]
+    assert len(pids) == files.MAX_ENTRIES and pids[:2] == [1, 100 + files.MAX_ENTRIES - 1] and 9 not in pids
+    path.write_text("{not json", encoding="utf-8")
+    assert files.entries(path) == [] and files.put(path, {"pid": 9, "updated_at": now, "serving": True}, keep=week)
+    path.write_text(json.dumps({"format": files.FORMAT + 1, "processes": [{"pid": 5, "updated_at": now}]}))
+    assert files.entries(path) == []  # a format this Polymetis does not know
 
 
 # --- the report ---

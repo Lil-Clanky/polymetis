@@ -131,6 +131,9 @@ def parse_settings(get: Callable[[str, Any], Any]) -> tuple[Settings, list[str]]
             problems.append(str(e))
     if any(p.startswith("ablation") for p in problems):
         values.pop("ablation_share", None)
+    if isinstance(_read(get, "ablation.until"), datetime.date):  # YAML reads an unquoted 2026-12-31 as a date
+        problems.append('ablation.until: put the date in quotes, as in "2026-12-31": Hermes copies its config through '
+                        "JSON for every new session, and a date without quotes makes every new session fail")
     return Settings(**values), problems
 
 

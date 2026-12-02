@@ -4,13 +4,14 @@ import hashlib
 import json
 import threading
 import time
-from collections import Counter, OrderedDict
+from collections import Counter, OrderedDict, deque
 from dataclasses import dataclass, field
 
 from .catalog import Skill, text_of
 
 MAX_SESSIONS = 256
 MAX_FINGERPRINTS = 1024
+MAX_DECIDED = 10  # the decisions live.json shows
 
 
 @dataclass
@@ -54,6 +55,7 @@ class Session:
     current: Turn | None = None
     last_text: str | None = None  # the previous turn's text, for the repeat signal; never written anywhere
     text: str = ""  # this turn's text, kept until the turn ends
+    closed: bool = False  # Hermes closed it, until a turn of it starts again
 
 
 class Store:
@@ -62,6 +64,7 @@ class Store:
         self._sessions: OrderedDict[str, Session] = OrderedDict()
         self._fingerprints: OrderedDict[str, str] = OrderedDict()
         self.catalogs: dict[str, tuple[Skill, ...]] = {}  # the last index seen per platform
+        self.decided: deque[dict] = deque(maxlen=MAX_DECIDED)  # the newest decisions as their turns started
 
     def get(self, session_id: str) -> Session | None:
         with self.lock:
@@ -77,6 +80,11 @@ class Store:
             while len(self._sessions) > MAX_SESSIONS:
                 self._sessions.popitem(last=False)
             return session
+
+    def sessions(self) -> list[Session]:
+        """Every session, the most recently used first, once each: a compression adds a session under a new id."""
+        with self.lock:
+            return list({id(s): s for s in reversed(self._sessions.values())}.values())
 
     def remember_request(self, messages, session_id: str) -> None:
         key = fingerprint(messages)
@@ -100,6 +108,7 @@ class Store:
             self._sessions.clear()
             self._fingerprints.clear()
             self.catalogs.clear()
+            self.decided.clear()
 
 
 def fingerprint(messages) -> str | None:

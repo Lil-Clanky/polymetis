@@ -1,4 +1,5 @@
 import argparse
+import datetime
 import hashlib
 import importlib.util
 import io
@@ -14,7 +15,7 @@ import yaml
 from polymetis_data import INDEX, TOOLS
 
 import polymetis
-from polymetis import catalog, cli, decide, hooks, log, report, sessions, shape
+from polymetis import catalog, cli, decide, files, hooks, log, report, sessions, shape
 from polymetis.config import Settings
 
 SECRET = "zebracornflakes"  # a word that must never reach a file
@@ -27,7 +28,9 @@ def pm(tmp_path, monkeypatch):
     monkeypatch.setattr(hooks, "_get_config", lambda key, default=None: values.get(key, default))
     monkeypatch.setattr(hooks, "_data_dir", lambda: tmp_path / "data")
     monkeypatch.setattr(hooks, "_settings", Settings())
+    monkeypatch.setattr(hooks, "_problems", [])
     monkeypatch.setattr(hooks, "ablation_ready", True)  # as if Hermes loaded the plugin during an ablation
+    monkeypatch.setattr(hooks, "loaded_at", None)
     hooks.STORE.clear()
     yield values
     hooks.STORE.clear()
@@ -35,6 +38,21 @@ def pm(tmp_path, monkeypatch):
 
 def records(tmp_path):
     return log.read(tmp_path / "data" / log.NAME)
+
+
+def entry(path):
+    """This process's entry in a status.json or live.json."""
+    data = json.loads(path.read_text(encoding="utf-8"))
+    assert data["format"] == files.FORMAT
+    return next(e for e in data["processes"] if e["pid"] == os.getpid())
+
+
+def status(tmp_path):
+    return entry(tmp_path / "data" / hooks.STATUS)
+
+
+def live(tmp_path):
+    return entry(tmp_path / "data" / hooks.LIVE)
 
 
 def start(text, *, session="s1", platform="cli"):
@@ -89,18 +107,20 @@ def test_a_log_line_holds_the_settings_of_its_decision_and_the_hashed_turn_id(pm
 def test_files_hold_no_message_text_and_only_the_user_can_read_them(pm, tmp_path):
     turn(f"Please merge my pull request {SECRET}")
     turn(f"{SECRET} again, merge it")
+    start(f"And one more {SECRET}", session="s2")  # a turn in progress, in live.json
     files = list((tmp_path / "data").iterdir())
-    assert {f.name for f in files} == {log.NAME, "index-cli.json"}
+    assert {f.name for f in files} == {log.NAME, "index-cli.json", hooks.STATUS, hooks.LIVE}
     for f in files:
         assert SECRET not in f.read_text(encoding="utf-8")
         if os.name != "nt":
             assert f.stat().st_mode & 0o777 == 0o600
 
 
-def test_log_off_writes_no_file(pm, tmp_path):
+def test_log_off_writes_only_the_status(pm, tmp_path):
     pm["log"] = False
     turn("Please merge my pull request")
-    assert not (tmp_path / "data").exists()
+    assert [f.name for f in (tmp_path / "data").iterdir()] == [hooks.STATUS]
+    assert status(tmp_path)["settings"]["log"] is False
 
 
 def test_tips_go_out_only_when_applied(pm, tmp_path):
@@ -658,7 +678,7 @@ class FakeCtx:
 
 
 def test_register_wires_the_hooks_the_manifest_names(tmp_path, monkeypatch):
-    for name in ("_get_config", "_data_dir", "_settings", "ablation_ready"):
+    for name in ("_get_config", "_data_dir", "_settings", "_problems", "ablation_ready", "loaded_at"):
         monkeypatch.setattr(hooks, name, getattr(hooks, name))  # register sets them; the test puts them back
     ctx = FakeCtx(tmp_path / "pd")
     polymetis.register(ctx)
@@ -682,6 +702,91 @@ def test_without_ctx_state_the_files_go_where_hermes_would_put_them():
     folder = hooks._default_data_dir()  # Hermes names it agent-plugin-<id>-<first 8 hex of sha256(id)>
     assert folder.name == "agent-plugin-polymetis-" + hashlib.sha256(b"polymetis").hexdigest()[:8]
     assert folder.parent.name == "plugin-data"
+
+
+# --- status.json and live.json, for a panel (docs/poly-panel.md) ---
+
+def test_register_writes_the_status_of_its_process(pm, tmp_path):
+    first = FakeCtx(tmp_path / "data", {"min_score": "high", "apply": ["local_tools"]})
+    polymetis.register(first)
+    s = status(tmp_path)
+    manifest = yaml.safe_load((Path(polymetis.__file__).parent / "plugin.yaml").read_text(encoding="utf-8"))
+    assert (s["version"], s["serving"], s["ablation_ready"], s["ablation"]) == (manifest["version"], False, False, "off")
+    assert s["ppid"] == os.getppid()  # with plugins.isolation, the gateway that started the plugin host
+    assert isinstance(s["loaded_at"], float) and s["loaded_at"] <= s["updated_at"]
+    assert s["settings"] == Settings(apply=frozenset({"local_tools"})).to_mapping()  # the settings in effect
+    assert s["problems"] == [{"key": "min_score", "message": "expected a number from 0 to 1000"}]  # never the value
+    if os.name != "nt":
+        assert (tmp_path / "data" / hooks.STATUS).stat().st_mode & 0o777 == 0o600
+    again = FakeCtx(tmp_path / "data", {"ablation.share": 0.25})
+    polymetis.register(again)  # Hermes loads the plugin again, with an ablation set
+    s = status(tmp_path)
+    assert (s["ablation_ready"], s["ablation"], s["problems"]) == (True, "running", [])
+    start("Please merge my pull request")
+    assert live(tmp_path)["decisions"]
+    for fn in first.unload + again.unload:  # as a disable that reloads the gateway's plugins
+        fn()
+    for name in (hooks.STATUS, hooks.LIVE):
+        assert files.entries(tmp_path / "data" / name) == []
+
+
+def test_status_says_whether_an_ablation_waits_runs_or_ended(pm, monkeypatch):
+    monkeypatch.setattr(hooks, "ablation_ready", False)
+    assert hooks._ablation_state(Settings()) == "off"
+    assert hooks._ablation_state(Settings(ablation_share=0.25)) == "waiting"  # until Hermes loads the plugin again
+    monkeypatch.setattr(hooks, "ablation_ready", True)
+    assert hooks._ablation_state(Settings(ablation_share=0.25)) == "running"
+    assert hooks._ablation_state(Settings(ablation_share=0.25, ablation_until=datetime.date(2020, 1, 1))) == "ended"
+
+
+def test_status_names_local_tools_whose_requests_reach_no_router(pm, tmp_path):
+    pm["apply"] = ["local_tools"]
+    turn("Please merge my pull request")  # its request goes to the provider "p"
+    assert status(tmp_path)["problems"] == []  # no request known yet when its turn started
+    start("Merge the other one too", session="s2")
+    assert [p["key"] for p in status(tmp_path)["problems"]] == ["local_tools"]
+    hooks.on_pre_api_request(session_id="s2", platform="cli", model="m", provider=hooks.ROUTER, system_prompt=INDEX,
+                             request_messages=messages("Merge the other one too"),
+                             request={"method": "POST", "body": {"model": "m", "tools": TOOLS}})
+    start("And this one", session="s3")
+    assert status(tmp_path)["problems"] == [] and status(tmp_path)["serving"] is True
+
+
+def test_status_is_written_again_only_when_it_changes(pm, tmp_path, monkeypatch):
+    turn("Please merge my pull request")
+    written = []
+    monkeypatch.setattr(files, "write_json", lambda path, data: written.append(path.name))
+    turn("Merge the other pull request too")
+    assert written == [hooks.LIVE]
+
+
+def test_live_file_shows_each_decision_as_its_turn_starts_and_the_open_sessions(pm, tmp_path):
+    pm["apply"] = ["tips"]
+    turn("Please merge my pull request")  # no index was known when it started
+    start("Merge the other pull request too", session="s2")
+    now = live(tmp_path)
+    newest, first = now["decisions"]
+    assert (newest["session"], newest["turn"], newest["outcome"]) == (decide.session_key("s2"), 1, None)
+    assert (newest["level"], newest["tip"], newest["tip_given"]) == ("lean", ["github-pr-workflow"], True)
+    assert newest["turn_id"] == decide.turn_key("t") and newest["candidates"][0][0] == "github-pr-workflow"
+    assert (first["session"], first["level"], first["tip_given"]) == (decide.session_key("s1"), None, False)
+    assert [(s["session"], s["level"], s["turns"], s["busy"]) for s in now["sessions"]] == [
+        (decide.session_key("s2"), "lean", 1, True), (decide.session_key("s1"), "lean", 1, False)]
+    hooks.on_session_finalize(session_id="s1")  # as at /new
+    start("Draw some ascii art", session="s3")
+    now = live(tmp_path)
+    assert [s["session"] for s in now["sessions"]] == [decide.session_key("s3"), decide.session_key("s2")]
+    assert len(now["decisions"]) == 3
+
+
+def test_a_failed_status_or_live_write_costs_no_tip(pm, tmp_path, monkeypatch):
+    pm["apply"] = ["tips"]
+    turn("Please merge my pull request")
+
+    def refuse(path, entry, *, keep):
+        raise PermissionError("the file is open in another process")  # what Windows does
+    monkeypatch.setattr(files, "put", refuse)
+    assert turn("Merge the other pull request too") is not None
 
 
 def test_cli_report(pm, tmp_path):
@@ -809,7 +914,7 @@ def test_every_profile_keeps_its_own_router_hook(tmp_path, monkeypatch):
     other = sys.modules[spec.name] = importlib.util.module_from_spec(spec)
     try:
         spec.loader.exec_module(other)
-        for name in ("_get_config", "_data_dir", "_settings", "ablation_ready"):
+        for name in ("_get_config", "_data_dir", "_settings", "_problems", "ablation_ready", "loaded_at"):
             monkeypatch.setattr(hooks, name, getattr(hooks, name))
         mine, theirs = FakeCtx(tmp_path / "a"), FakeCtx(tmp_path / "b")
         polymetis.register(mine)

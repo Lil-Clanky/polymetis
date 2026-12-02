@@ -24,6 +24,24 @@ Remove it with `hermes plugins remove polymetis`. Hermes then also drops its set
 
 With the default settings this is all it does. The setting `apply` turns on what it may change, and an ablation has keys of its own.
 
+## Modes
+
+Polymetis runs in one of these modes. Hermes's `plugins enable` and `disable` and the settings `apply` and `ablation` switch between them, so a panel can too.
+
+| Mode | How | What changes | From when |
+|---|---|---|---|
+| Off | `hermes plugins disable polymetis` | Nothing: Hermes does not load Polymetis, which then decides, logs and writes nothing. | See below. |
+| Watch | `apply: []`, the default | Nothing that a model gets. Polymetis ranks, gives each session a level and logs. A level changes no request in this mode. | The next turn |
+| Tips | `apply: [tips]` | A turn whose best skill reaches `min_score` gets a hint in its user message, for every model, in the cloud or local. | The next turn |
+| Smaller local requests | `apply: [local_tools]` | A request that `polytropos-router` sends to a local model gets the variant of the session's level; other models get Hermes's request. Without that router nothing changes, and `status.json` names the problem. | The next turn. A running session keeps its level and skills, so a new `platform_levels` or `pin` counts from the next session. |
+| Experiment | `ablation: {share: 0.25, until: "2026-12-31"}` | A share of new sessions runs without skills, for every model, and the report compares both groups. The other new sessions get what `apply` says. | The next load of the plugin, then each new session. It ends after the day `until` or with a share of 0, and its sessions get their skills back from their next turn. |
+
+`apply: [tips, local_tools]` turns on both features. `log` is a switch apart from the modes: with `false` Polymetis keeps no log, live file or saved index from the next turn, and writes only `status.json`, so the report and a panel get nothing new.
+
+Off and on: `hermes plugins enable polymetis`, on the command line or in Hermes's dashboard, loads Polymetis at once in the running gateway and in the Desktop app's or dashboard's backend; a CLI chat that is already open gets it at its next start. `hermes plugins disable polymetis` on the command line asks the running gateway to reload its plugins, so the gateway drops Polymetis at once. A disable in Hermes's dashboard only changes `config.yaml`: the running gateway keeps Polymetis until it restarts. An open TUI or CLI chat keeps it until it ends.
+
+An ablation starts only in a process that loads the plugin while the ablation is set: a start or restart of Hermes or the gateway, or a reload of the gateway's plugins, as `hermes plugins disable` and `enable` cause. Until then `status.json` shows it as `waiting` for that process, and its log as a warning. From the load on, each new session gets a group. See [Ablation](#ablation).
+
 ## Settings
 
 Polymetis reads its settings from `plugins.entries.polymetis.settings` in the profile's `config.yaml` at the start of every turn, so a change counts from the next turn. A session keeps its level and the skills that its `lean` requests keep, so a change to `platform_levels` or a new `pin` counts there from the next session. A `block` removes a skill from them from the next turn on, for the rest of the session, also once it is unblocked. Only the start of an ablation waits until Hermes loads the plugin again, see [Ablation](#ablation). Edit them with `hermes config edit`, or set one with `hermes config set plugins.entries.polymetis.settings.<key> <value>`. Hermes's Desktop app shows them as a form under Settings > Plugins, and so does its TUI, from the `config_schema` in `plugin.yaml`; newer Hermes versions also have `hermes plugins config polymetis`. For example:
@@ -41,7 +59,7 @@ plugins:
 | Key | Default | Meaning |
 |---|---|---|
 | `apply` | `[]` | What Polymetis may change: `tips`, `local_tools`, or both. Empty means decide and log only, apart from an ablation. |
-| `log` | `true` | Write the log and the last skill index per platform. With `false` Polymetis writes no files, so the first turn after a start, without a saved index, gets no tip. |
+| `log` | `true` | Write the log, the live file and the last skill index per platform. With `false` Polymetis writes none of them, only `status.json`, so the first turn after a start, without a saved index, gets no tip. |
 | `min_score` | `5` | The score a skill needs for a tip and for a `lean` session, from 0 to 1000. The default comes from the offline measurement in `evals/`. |
 | `max_tips` | `2` | The most skills one tip names, a whole number from 0 to 5 |
 | `pin` | `[]` | Skills that always rank first, and that a `lean` request for a local model keeps when the index has them |
@@ -90,10 +108,14 @@ While a plugin has an `llm_request` middleware, Hermes deep-copies every request
 
 ## Files
 
-Polymetis writes only in the data folder that Hermes gives it in the profile, `<HERMES_HOME>/plugin-data/agent-plugin-polymetis-1717164d/`, and only while `log` is on. The report ends with the log's path. Both files have mode 0600.
+Polymetis writes only in the data folder that Hermes gives it in the profile, `<HERMES_HOME>/plugin-data/agent-plugin-polymetis-1717164d/`, and with `log` off only `status.json`. The report ends with the log's path. Every file has mode 0600 and holds no message text.
 
 - `decisions.jsonl`: one line per turn, written when Hermes ends the turn with its `on_session_end` hook. Hermes ends some turns without that hook: after a request that failed for good, and every turn in its `codex_app_server` mode. Such a turn gets its line, with the time of its last request or tool call, when the session's next turn starts, when the `delegate_task` call of a subagent returns, or when Hermes closes the session with its `on_session_finalize` hook, as at `/new`. Hermes's gateway closes a chat that no client shows any more after `sessions.orphan_end_grace_s`, 5 minutes by default, as after a one-shot run. A gateway that stops before then, and a cron job, leave such a turn without a line, so the report counts fewer failed turns than there were. A turn that is still running when the gateway stops gets its line as `interrupted`, or as `failed` when its last request failed, as while Hermes waits to retry it. At 5 MB the log moves to `decisions.jsonl.1`, which replaces the older one.
 - `index-<platform>.json`: the names, categories and descriptions of the skills in the last index that Hermes sent on that platform. With it, the first turn of a new session can be ranked before Hermes sends that session's first request, also after a restart.
+- `status.json`: one entry per process that loaded Polymetis. Hermes loads it in the gateway, the TUI, a CLI chat, and in every `hermes` command. An entry holds the process id, Polymetis's version, when Hermes loaded it, whether an ablation runs in that process, the settings in effect and their problems, such as a wrong value or `local_tools` without requests to `polytropos-router`. It is written when Hermes loads the plugin and when one of these changes, at the start of a turn, also with `log` off. An unload, as when `hermes plugins disable` reloads the gateway's plugins, takes the entry out; a process that ends leaves its entry, for 7 days.
+- `live.json`: one entry per process that ran a turn, written at the start of every turn while `log` is on: its last 10 decisions as their turns started, with the fields of a log line and no outcome yet, and the sessions it has open, with their level, group, skills and turn count. An entry stays for a day.
+
+[docs/poly-panel.md](docs/poly-panel.md) gives the formats of these files for a panel, such as the Polytropos dashboard.
 
 A line of `decisions.jsonl` has these fields.
 
