@@ -1,18 +1,23 @@
 import codecs
 import copy
 import datetime
+import hashlib
+import inspect
 import json
 import os
+import shutil
+import sys
 import threading
 import time
+from pathlib import Path
 
 import pytest
 import yaml
 from polymetis_data import INDEX, ONESHOT, TOOLS
 
-from polymetis import catalog, decide, log, report, search, shape
+from polymetis import catalog, config, decide, files, log, report, search, shape
 from polymetis.catalog import Skill
-from polymetis.config import Settings, parse_settings
+from polymetis.config import Settings, parse_mapping, parse_settings
 
 DAY = 86400.0
 
@@ -42,9 +47,13 @@ def test_settings_read_every_key():
 
 
 @pytest.mark.parametrize("value", ["2027-01-05", "2027-01-05 23:59:00", "'2027-01-05'"])
-def test_settings_take_a_yaml_date(value):
-    s, problems = settings(**{"ablation.until": yaml.safe_load(f"until: {value}")["until"]})
-    assert s.ablation_until == datetime.date(2027, 1, 5) and problems == []
+def test_settings_take_a_yaml_date_and_name_one_without_quotes(value):
+    s, problems = settings(**{"ablation.share": 0.25, "ablation.until": yaml.safe_load(f"until: {value}")["until"]})
+    assert s.ablation_until == datetime.date(2027, 1, 5) and s.ablation_share == 0.25  # the ablation runs
+    # Hermes copies its config through JSON for every new session, and a YAML date breaks that
+    assert problems == ([] if value.startswith("'") else [
+        'ablation.until: put the date in quotes, as in "2026-12-31": Hermes copies its config through JSON for every '
+        "new session, and a date without quotes makes every new session fail"])
 
 
 def test_a_bad_value_keeps_its_default_and_the_problem_never_quotes_the_value():
@@ -99,6 +108,35 @@ def test_a_bad_end_date_does_not_start_the_ablation():
 def test_max_tips_takes_whole_numbers_only(value):
     s, problems = settings(max_tips=value)
     assert s.max_tips == 2 and len(problems) == 1 and problems[0].startswith("max_tips:")
+
+
+# Hermes's config_schema types (hermes_cli/plugins_manifest.py) and the Python types it checks a value against
+SCHEMA_TYPES = {"list": list, "dict": dict, "float": (int, float), "int": int, "bool": bool}
+
+
+def test_the_settings_form_names_every_key_with_its_default():
+    text = (Path(config.__file__).parent / "plugin.yaml").read_text(encoding="utf-8")
+    schema = yaml.safe_load(text)["config_schema"]
+    assert tuple(schema) == config.KEYS
+    assert parse_mapping({key: spec["default"] for key, spec in schema.items()}) == (Settings(), [])
+    for key, spec in schema.items():
+        assert isinstance(spec["default"], SCHEMA_TYPES[spec["type"]]), key
+        assert spec["label"] and spec["description"].endswith("."), key
+    assert "—" not in text
+
+
+def test_parse_mapping_names_the_keys_polymetis_does_not_read():
+    s, problems = parse_mapping({"min_scroe": 3, "ablation.share": 0.5, "max_tips": 1})
+    assert s == Settings(max_tips=1)
+    assert problems == ["min_scroe: not a Polymetis setting", "ablation.share: not a Polymetis setting"]
+    assert parse_mapping(None) == (Settings(), [])
+    assert parse_mapping(["tips"]) == (Settings(), ["settings: expected a mapping of setting names to values"])
+
+
+def test_settings_go_back_and_forth_through_their_mapping():
+    s, _ = parse_mapping({"apply": ["tips"], "pin": ["b", "a"], "ablation": {"share": 0.25, "until": "2026-12-31"}})
+    assert s.ablation_share == 0.25 and parse_mapping(s.to_mapping()) == (s, [])
+    assert json.loads(json.dumps(Settings().to_mapping()))["ablation"] == {"share": 0.0, "until": None}
 
 
 # --- the skill index ---
@@ -354,9 +392,107 @@ def test_session_key_is_short_and_stable():
     assert key == decide.session_key("20261124_abc") and len(key) == 12 and "abc" not in key
 
 
+def test_turn_key_is_the_hash_agreed_with_polytropos():
+    # polytropos-router's trace holds the raw turn id; a panel hashes it this way to find the turn's log line
+    assert decide.turn_key("20261202-1f3a") == hashlib.sha256("20261202-1f3a".encode("utf-8")).hexdigest()[:16]
+    assert decide.turn_key("") is None
+
+
 def test_hint():
     assert decide.hint(["a"]) == "<skill-hint>Relevant skill: a. Load one with skill_view if you need it.</skill-hint>"
     assert "skills: a, b." in decide.hint(["a", "b"])
+
+
+# --- the API for a panel (docs/poly-panel.md) ---
+
+def test_the_score_scale_is_what_one_word_adds_in_an_index_of_that_size():
+    letters = [a + b + c for a in "bcdfgk" for b in "bcdfgk" for c in "bcdfgk"][:44]
+    skills = [Skill(f"n{w}", f"d{w} {'shared' if i % 2 else 'other'}") for i, w in enumerate(letters)]  # all as long
+    s = search.scale(44)
+    assert s == {"skills": 44, "rare_name_word": 4.68, "rare_description_word": 3.4, "common_word": 0.69}
+    assert dict(search.rank("nbbb", skills))["nbbb"] == pytest.approx(s["rare_name_word"], abs=0.01)
+    assert dict(search.rank("dbbb", skills))["nbbb"] == pytest.approx(s["rare_description_word"], abs=0.01)
+    assert dict(search.rank("shared", skills))["nbbc"] == pytest.approx(s["common_word"], abs=0.01)
+    assert search.scale(185)["rare_name_word"] == 6.63 and search.scale(0)["rare_name_word"] == 0
+
+
+def test_explain_ranks_the_skills_and_says_why_each_got_a_tip_or_not():
+    skills = catalog.parse_index(INDEX)
+    message = "Please review and merge my pull request on GitHub"
+    s = Settings(apply=frozenset({"tips"}), min_score=1.0, max_tips=1)
+    out = decide.explain(message, skills, s, platform="cli")
+    assert json.loads(json.dumps(out)) == out  # as a panel reads it back
+    assert [(row["name"], row["score"]) for row in out["skills"]] == search.rank(message, skills)
+    assert [(row["name"], row["why"]) for row in out["skills"]] == [("github-pr-workflow", "tip"),
+                                                                    ("github-issues", "below_half_of_best")]
+    assert (out["level"], out["level_reason"], out["tip"], out["tip_given"]) == ("lean", "match", ["github-pr-workflow"], True)
+    assert out["level_why"] == "The best skill scores 5.51, at least min_score 1, so the session is lean."
+    assert out["scale"] == search.scale(5) and (out["min_score"], out["max_tips"]) == (1.0, 1)
+    rows = [{"name": k.name, "description": k.description, "category": k.category} for k in skills]
+    assert decide.explain(message, rows, s, platform="cli") == out  # rows as an index-<platform>.json holds them
+    more = decide.explain(message, skills, Settings(min_score=1.0, max_tips=0), platform="cli")
+    assert [row["why"] for row in more["skills"]] == ["over_max_tips", "below_half_of_best"] and not more["tip_given"]
+    high = decide.explain(message, skills, Settings(min_score=3.0), platform="cli")
+    assert [row["why"] for row in high["skills"]] == ["tip", "below_min_score"]
+
+
+def test_explain_says_why_a_session_gets_no_tips():
+    skills = catalog.parse_index(INDEX)
+    message = "Please review and merge my pull request on GitHub"
+    out = decide.explain(message, skills, Settings(min_score=1.0, platform_levels={"whatsapp": "none"}),
+                         platform="whatsapp")
+    assert (out["level"], out["level_reason"], out["tip"]) == ("none", "platform:whatsapp", [])
+    assert {row["why"] for row in out["skills"]} == {"level_none"}
+    out = decide.explain("What is the weather tomorrow", skills, Settings(pin=("ascii-art",)))
+    assert out["skills"] == [{"name": "ascii-art", "score": 0, "pinned": True, "why": "level_none"}]
+    assert (out["level"], out["level_reason"]) == ("none", "no_match") and "min_score 5" in out["level_why"]
+    notice = "Done.\n[INTERNAL NOTIFICATION — generated by the Hermes gateway: a background process ended]"
+    assert decide.explain(notice + " github pull request", skills)["skills"] == []  # no user wrote it
+
+
+def _params(fn) -> list[str]:
+    return [("*" if p.kind is p.KEYWORD_ONLY else "") + p.name for p in inspect.signature(fn).parameters.values()]
+
+
+def test_the_functions_a_panel_may_import_keep_their_parameters():
+    """docs/poly-panel.md promises these: a change here changes that contract."""
+    assert _params(search.rank) == ["query", "skills", "*pin", "*block", "*limit"]
+    assert _params(search.scale) == ["count"]
+    assert _params(decide.tip) == ["settings", "candidates"]
+    assert _params(decide.session_level) == ["settings", "*platform", "*top"]
+    assert _params(decide.explain) == ["message", "skills", "settings", "*platform"]
+    assert _params(decide.turn_key) == ["turn_id"]
+    assert _params(decide.session_key) == ["session_id"]
+    assert _params(report.as_text) == ["s"]
+    assert _params(config.parse_settings) == ["get"]
+    assert _params(config.parse_mapping) == ["values"]
+    assert _params(catalog.parse_index) == ["system_text"]
+    assert _params(log.read) == ["path"]
+    assert _params(report.summary) == ["all_records", "*days", "*catalogs", "*now"]
+
+
+def test_the_import_recipe_gives_each_plugin_folder_its_own_code(tmp_path):
+    """docs/poly-panel.md's recipe as written: for two profiles, and again after an update on disk."""
+    root = Path(decide.__file__).parent
+    doc = (root / "docs" / "poly-panel.md").read_text(encoding="utf-8")
+    recipe = doc.split("## Importing Polymetis's code", 1)[1].split("```python\n", 1)[1].split("```", 1)[0]
+    mine, older = (tmp_path / home / "plugins" / "polymetis" for home in ("a", "b"))
+    for folder in (mine, older):
+        shutil.copytree(root, folder, ignore=shutil.ignore_patterns(".*", "__pycache__", "docs", "evals", "tests"))
+    current = (older / "decide.py").read_text(encoding="utf-8")
+    (older / "decide.py").write_text(current.replace("def explain(", "def _explain("), encoding="utf-8")
+    space = {"hermes_home": tmp_path / "a"}
+    try:
+        exec(recipe, space)
+        old, = space["import_polymetis"](older, "decide")
+        assert hasattr(space["decide"], "explain") and not hasattr(old, "explain")
+        assert (Path(space["decide"].__file__).parent, Path(old.__file__).parent) == (mine, older)
+        (older / "decide.py").write_text(current, encoding="utf-8")  # the update
+        new, = space["import_polymetis"](older, "decide")
+        assert hasattr(new, "explain") and hasattr(space["report"], "summary")
+    finally:
+        for key in [k for k in sys.modules if k.startswith("polymetis_panel_")]:
+            del sys.modules[key]
 
 
 # --- request variants ---
@@ -519,6 +655,38 @@ def test_reading_a_missing_log_is_empty(tmp_path):
     assert log.read(tmp_path / log.NAME) == []
 
 
+# --- status.json and live.json ---
+
+def test_a_status_file_keeps_the_entries_of_other_processes_for_a_while(tmp_path):
+    path, now, week = tmp_path / "status.json", time.time(), 7 * DAY
+    files.write_json(path, {"format": files.FORMAT, "processes": [
+        {"pid": 1, "updated_at": now - 3600, "serving": True},  # a gateway, quiet for an hour
+        {"pid": 2, "updated_at": now - 8 * DAY, "serving": True},  # stopped long ago
+        {"pid": "3", "updated_at": now}, "junk"]})
+    assert files.put(path, {"pid": 9, "updated_at": now, "serving": False, "x": 1}, keep=week)
+    assert [e["pid"] for e in files.entries(path)] == [1, 9]  # those that ran turns first
+    assert not files.put(path, {"pid": 9, "updated_at": now + 60, "serving": False, "x": 1}, keep=week)  # the same
+    assert files.put(path, {"pid": 9, "updated_at": now + 60, "serving": False, "x": 2}, keep=week)
+    for i in range(files.MAX_ENTRIES):  # as many hermes commands, each of which loads the plugin
+        files.put(path, {"pid": 100 + i, "updated_at": now + 100 + i, "serving": False}, keep=week)
+    pids = [e["pid"] for e in files.entries(path)]
+    assert len(pids) == files.MAX_ENTRIES and pids[:2] == [1, 100 + files.MAX_ENTRIES - 1] and 9 not in pids
+    path.write_text("{not json", encoding="utf-8")
+    assert files.entries(path) == [] and files.put(path, {"pid": 9, "updated_at": now, "serving": True}, keep=week)
+    path.write_text(json.dumps({"format": files.FORMAT + 1, "processes": [{"pid": 5, "updated_at": now}]}))
+    assert files.entries(path) == []  # a format this Polymetis does not know
+
+
+def test_a_process_renews_its_unchanged_entry_before_others_drop_it(tmp_path):
+    path, now, week = tmp_path / "status.json", time.time(), 7 * DAY
+    gateway = {"pid": 1, "serving": True}
+    assert files.put(path, {**gateway, "updated_at": now}, keep=week)
+    assert not files.put(path, {**gateway, "updated_at": now + 3 * DAY}, keep=week)  # unchanged and young
+    assert files.put(path, {**gateway, "updated_at": now + 4 * DAY}, keep=week)  # unchanged, but half a week old
+    files.put(path, {"pid": 2, "updated_at": now + 10 * DAY, "serving": False}, keep=week)  # a `hermes` command
+    assert [e["pid"] for e in files.entries(path)] == [1, 2]
+
+
 # --- the report ---
 
 NOW = 1_800_000_000.0
@@ -555,6 +723,32 @@ def test_report_counts_levels_tips_and_loads():
     assert ("Tips: a skill matched in 1 turn, and 1 of these got a tip. The model loaded a matching skill in 1 of 1 "
             "turns with a tip, and in 0 turns without one.") in out
     assert "Skills loaded: in 2 turns, 1 of them without a matching tip." in out and "z" not in out
+
+
+def test_report_summary_holds_the_numbers_of_its_text_in_json_types():
+    records = [rec(1, session="a", tip=["x"], tip_given=True, used_skills=["x"]),
+               rec(1, session="b", level="none", used_skills=["y"]),
+               rec(40, session="old", used_skills=["z"])]
+    catalogs = {"cli": ["x", "y", "never"]}
+    s = report.summary(records, catalogs=catalogs, now=NOW)
+    assert json.loads(json.dumps(s)) == s  # as a panel reads it back
+    assert (s["days"], s["sessions"], s["turns"], s["levels"]) == (30, 2, 2, {"lean": 1, "none": 1})
+    assert s["tips"] == {"matched": 1, "sent": 1, "loaded_with_tip": 1, "not_sent": 0, "loaded_without_tip": 0}
+    assert s["loaded"] == {"turns": 2, "without_matching_tip": 1} and s["most_loaded"] == {"x": 1, "y": 1}
+    assert s["unused"] == {"log_days": 0.0, "needs_days": 14, "skills": None}  # too little log to tell
+    assert s["comparison"] is None and s["ablation_proposal"] is None
+    assert report.as_text(s) == report.render(records, catalogs=catalogs, now=NOW)
+
+
+def test_report_summary_holds_the_comparison_and_the_proposal():
+    records = [rec(1, session="a"), rec(1, session="b", arm="ablation", level="none", tool_errors=2, outcome="failed")]
+    c = report.summary(records, now=NOW)["comparison"]
+    assert c["groups"]["ablation"] == {"sessions": 1, "turns": 1, "per_turn": {
+        "tool_errors": 2.0, "corrections": 0.0, "repeats": 0.0, "failed": 1.0, "tokens": 110.0}}
+    assert c["subagents"] is None and c["left_out"] == 0
+    records = [rec(30, answered_by=["m1"], arm=None), rec(2, session="b", answered_by=["m2"], arm=None)]
+    p = report.summary(records, now=NOW)["ablation_proposal"]
+    assert p["new_models"] == ["m2"] and p["share"] == 0.25 and p["command"].endswith(f'until: "{p["until"]}"}}\'')
 
 
 def test_report_proposes_unused_skills_only_with_enough_history():

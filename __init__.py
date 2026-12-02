@@ -50,3 +50,5 @@ def register(ctx) -> None:
     _router_hooks()[__name__] = shape_local
     if hasattr(ctx, "on_unload"):  # leaves a hook that a reload put there since
         ctx.on_unload(lambda: _router_hooks().pop(__name__) if _router_hooks().get(__name__) is shape_local else None)
+        ctx.on_unload(hooks.unloaded)
+    hooks.loaded()  # status.json: this process loaded Polymetis, and whether an ablation can run in it

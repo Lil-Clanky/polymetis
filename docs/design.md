@@ -155,8 +155,10 @@ to `decisions.jsonl.1` above 5 MB. It holds names, numbers and reasons,
 never message text:
 
 `time`, `session` (12 hex characters of a SHA-256 of the session id), `chat` (the same of the id the chat
-started with, which a compression can change), `turn`, `platform`,
-`provider`, `model`, `answered_by`, `level`, `level_reason`, `arm`, `apply`, `offered_skills`,
+started with, which a compression can change), `turn`, `turn_id` (16 hex characters of a SHA-256 of Hermes's
+turn id, added later for panels), `platform`,
+`provider`, `model`, `answered_by`, `level`, `level_reason`, `arm`, `apply`, `min_score`, `max_tips`, `pin`
+(the settings the turn started with, which it keeps; the last three added later), `offered_skills`,
 `offered_tools`, `candidates` (top 5 with scores), `tip`, `tip_given`, `local` (the variant prepared
 for a local model), `chosen` (the session's skills for a `lean` local request), `used_skills`, `used_tools`, `tool_errors`, `api_calls`, `tokens_in`,
 `tokens_out`, `duration_ms`, `outcome`, `correction`, `repeat`.
@@ -165,13 +167,22 @@ for a local model), `chosen` (the session's skills for a `lean` local request), 
 text: a reply that starts with "no", "actually", "nee", "klopt niet" and the like, or a message that
 shares most of its words with the one before. Only the boolean is logged.
 
+Added later for panels, beside the log: `status.json`, one entry per process that loaded the plugin
+(version, load time, whether an ablation can run in it, the settings in effect and their problems),
+written at each load and at a turn's start when it changed or is 3.5 days old, also with `log` off; and
+`live.json`, per process the last
+decisions as their turns started and the open sessions, written at each turn's start while `log` is on.
+`docs/poly-panel.md` gives their formats, and the functions a panel may import, such as
+`decide.explain`.
+
 ## Report
 
 `hermes polymetis report [--days N]` reads the log and prints counts and proposals, never changes:
 levels and tips per platform, how often a tipped skill was loaded, skills offered for N days that no
 turn used ("disable with `skills.disabled`?"), turns where a local variant lacked the skill the turn
 matched, and the ablation proposal or the comparison of a finished ablation. No self-learning: one
-user's data is too thin for that.
+user's data is too thin for that. `report.summary()` holds these numbers as a dict, which `--json`
+prints for a panel (added later); `render()` prints the same dict as text.
 
 ## The router's part
 

@@ -74,6 +74,18 @@ class Index:
         return out
 
 
+def scale(count: int) -> dict:
+    """What one search word of a message adds to a skill's score in an index of ``count`` skills, for a skill of
+    the index's average length: a word that only this skill has, in its name or once in its description, and a
+    word that half of the skills have. A score is the sum over the message's distinct search words, and
+    ``min_score`` is measured on it."""
+    def idf(df: float) -> float:  # as Index computes it
+        return math.log(1 + (count - df + 0.5) / (df + 0.5)) if count > 0 else 0.0
+    rare = idf(1)
+    return {"skills": count, "rare_name_word": round(rare * NAME_WEIGHT * (K1 + 1) / (NAME_WEIGHT + K1), 2),
+            "rare_description_word": round(rare, 2), "common_word": round(idf(count / 2), 2)}
+
+
 @lru_cache(maxsize=32)  # a session's index stays the same for many turns
 def index_for(skills: tuple[Skill, ...]) -> Index:
     return Index(skills)
