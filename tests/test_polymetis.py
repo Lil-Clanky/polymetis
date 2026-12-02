@@ -5,14 +5,15 @@ import json
 import os
 import threading
 import time
+from pathlib import Path
 
 import pytest
 import yaml
 from polymetis_data import INDEX, ONESHOT, TOOLS
 
-from polymetis import catalog, decide, log, report, search, shape
+from polymetis import catalog, config, decide, log, report, search, shape
 from polymetis.catalog import Skill
-from polymetis.config import Settings, parse_settings
+from polymetis.config import Settings, parse_mapping, parse_settings
 
 DAY = 86400.0
 
@@ -99,6 +100,35 @@ def test_a_bad_end_date_does_not_start_the_ablation():
 def test_max_tips_takes_whole_numbers_only(value):
     s, problems = settings(max_tips=value)
     assert s.max_tips == 2 and len(problems) == 1 and problems[0].startswith("max_tips:")
+
+
+# Hermes's config_schema types (hermes_cli/plugins_manifest.py) and the Python types it checks a value against
+SCHEMA_TYPES = {"list": list, "dict": dict, "float": (int, float), "int": int, "bool": bool}
+
+
+def test_the_settings_form_names_every_key_with_its_default():
+    text = (Path(config.__file__).parent / "plugin.yaml").read_text(encoding="utf-8")
+    schema = yaml.safe_load(text)["config_schema"]
+    assert tuple(schema) == config.KEYS
+    assert parse_mapping({key: spec["default"] for key, spec in schema.items()}) == (Settings(), [])
+    for key, spec in schema.items():
+        assert isinstance(spec["default"], SCHEMA_TYPES[spec["type"]]), key
+        assert spec["label"] and spec["description"].endswith("."), key
+    assert "—" not in text
+
+
+def test_parse_mapping_names_the_keys_polymetis_does_not_read():
+    s, problems = parse_mapping({"min_scroe": 3, "ablation.share": 0.5, "max_tips": 1})
+    assert s == Settings(max_tips=1)
+    assert problems == ["min_scroe: not a Polymetis setting", "ablation.share: not a Polymetis setting"]
+    assert parse_mapping(None) == (Settings(), [])
+    assert parse_mapping(["tips"]) == (Settings(), ["settings: expected a mapping of setting names to values"])
+
+
+def test_settings_go_back_and_forth_through_their_mapping():
+    s, _ = parse_mapping({"apply": ["tips"], "pin": ["b", "a"], "ablation": {"share": 0.25, "until": "2026-12-31"}})
+    assert s.ablation_share == 0.25 and parse_mapping(s.to_mapping()) == (s, [])
+    assert json.loads(json.dumps(Settings().to_mapping()))["ablation"] == {"share": 0.0, "until": None}
 
 
 # --- the skill index ---

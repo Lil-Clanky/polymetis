@@ -26,6 +26,13 @@ class Settings:
         today = today or datetime.date.today()
         return self.ablation_share > 0 and (self.ablation_until is None or today <= self.ablation_until)
 
+    def to_mapping(self) -> dict:
+        """The settings as config.yaml holds them, in JSON types: what ``parse_mapping`` reads back."""
+        until = self.ablation_until.isoformat() if self.ablation_until else None
+        return {"apply": sorted(self.apply), "log": self.log, "min_score": self.min_score, "max_tips": self.max_tips,
+                "pin": list(self.pin), "block": sorted(self.block), "platform_levels": dict(self.platform_levels),
+                "local_tools": list(self.local_tools), "ablation": {"share": self.ablation_share, "until": until}}
+
 
 class _Bad(ValueError):
     pass
@@ -95,6 +102,7 @@ _PARSERS: dict[str, Callable[[Any], Any]] = {
     "ablation.until": _date,
 }
 _FIELDS = {"ablation.share": "ablation_share", "ablation.until": "ablation_until"}
+KEYS = tuple(dict.fromkeys(key.partition(".")[0] for key in _PARSERS))  # the keys of the settings mapping
 
 
 def _read(get: Callable[[str, Any], Any], key: str) -> Any:
@@ -124,3 +132,23 @@ def parse_settings(get: Callable[[str, Any], Any]) -> tuple[Settings, list[str]]
     if any(p.startswith("ablation") for p in problems):
         values.pop("ablation_share", None)
     return Settings(**values), problems
+
+
+def parse_mapping(values: Any) -> tuple[Settings, list[str]]:
+    """``parse_settings`` over the mapping that config.yaml holds under plugins.entries.polymetis.settings, for a
+    panel that reads config.yaml itself. It also names the keys that Polymetis does not read, such as a misspelled
+    ``min_scroe``: Hermes hands Polymetis only the keys it asks for, so Polymetis itself never sees them."""
+    if values is None:
+        values = {}
+    if not isinstance(values, dict):
+        return Settings(), ["settings: expected a mapping of setting names to values"]
+
+    def get(key: str, default: Any = None) -> Any:  # a dotted key walks the nesting, as Hermes's ctx.get_config does
+        node = values
+        for part in key.split("."):
+            if not isinstance(node, dict) or part not in node:
+                return default
+            node = node[part]
+        return node
+    settings, problems = parse_settings(get)
+    return settings, problems + [f"{key}: not a Polymetis setting" for key in values if key not in KEYS]

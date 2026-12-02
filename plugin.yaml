@@ -8,3 +8,76 @@ manifest_version: 2
 api_version: 1
 provides_hooks: [pre_llm_call, pre_api_request, post_api_request, api_request_error, pre_tool_call, post_tool_call,
   on_session_end, on_session_finalize, subagent_stop, post_compaction]
+# The settings form in Hermes's Desktop app, its TUI and `hermes plugins config polymetis`. The defaults match
+# config.py's Settings; a test keeps them equal.
+config_schema:
+  apply:
+    type: list
+    default: []
+    label: What Polymetis may change
+    description: >-
+      tips, local_tools or both, as a list such as ["tips"]. Empty is watch mode: decide and log only. tips adds a
+      short hint that names the matching skill to the user's message, for every model. local_tools gives local
+      models behind polytropos-router a smaller request, and does nothing without that router. Counts from the
+      next turn.
+  log:
+    type: bool
+    default: true
+    label: Keep the log
+    description: >-
+      Write the decision log, the live file and the last skill index per platform in Polymetis's data folder,
+      never message text. Off, it writes none of them, so the first turn after a start gets no tip; it still
+      writes status.json. Counts from the next turn.
+  min_score:
+    type: float
+    default: 5
+    label: Minimum score
+    description: >-
+      The search score a skill needs for a tip, and for a new session to start at lean instead of none, from 0 to
+      1000. A word of the message that only one skill has adds about 3 to 7, depending on the size of the index.
+      Tips follow a change from the next turn, levels from the next session.
+  max_tips:
+    type: int
+    default: 2
+    label: Skills per tip
+    description: The most skills one tip names, from 0 to 5. 0 sends no tips. Counts from the next turn.
+  pin:
+    type: list
+    default: []
+    label: Always rank first
+    description: >-
+      Skill names that always rank first, as a list such as ["github"]. A tip names a pin first, but only when it
+      reaches min_score. A lean request for a local model keeps the pins in the index. The ranking follows a
+      change from the next turn, the local request from the next session.
+  block:
+    type: list
+    default: []
+    label: Never rank
+    description: >-
+      Skill names that Polymetis never ranks or tips, nor keeps in a lean request for a local model, also when
+      pin names them. Hermes still lists them to the model; skills.disabled leaves a skill out of Hermes's index.
+      Counts from the next turn.
+  platform_levels:
+    type: dict
+    default: {}
+    label: Level per platform
+    description: >-
+      A fixed level for new sessions on a platform, such as {"whatsapp": "none"} or {"cli": "full"}, from none,
+      lean and full. A level shapes requests only for local models with local_tools on, and none also means no
+      tips. Counts from the next session.
+  local_tools:
+    type: list
+    default: [clarify, memory, read_file, search_files, terminal, web_search, write_file]
+    label: Tools for local models
+    description: >-
+      The tools that a local model keeps in its smaller requests at lean and none, with local_tools in apply.
+      Hermes still runs a call to any of its tools. Counts from the next turn.
+  ablation:
+    type: dict
+    default: {share: 0}
+    label: Experiment (ablation)
+    description: >-
+      {"share": 0.25, "until": "2026-12-31"} runs that share of new sessions without skills until the end of
+      that day, and the report compares both groups. It starts when Hermes next loads the plugin, as after a
+      restart of Hermes or the gateway. A share of 0 or a past until ends it from the next turn. Keep the date in
+      quotes.

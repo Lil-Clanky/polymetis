@@ -26,7 +26,7 @@ With the default settings this is all it does. The setting `apply` turns on what
 
 ## Settings
 
-Polymetis reads its settings from `plugins.entries.polymetis.settings` in the profile's `config.yaml` at the start of every turn, so a change counts from the next turn. A session keeps its level and the skills that its `lean` requests keep, so a change to `platform_levels` or a new `pin` counts there from the next session. A `block` removes a skill from them from the next turn on, for the rest of the session, also once it is unblocked. Only the start of an ablation waits until Hermes loads the plugin again, see [Ablation](#ablation). Edit them with `hermes config edit`, or set one with `hermes config set plugins.entries.polymetis.settings.<key> <value>`. For example:
+Polymetis reads its settings from `plugins.entries.polymetis.settings` in the profile's `config.yaml` at the start of every turn, so a change counts from the next turn. A session keeps its level and the skills that its `lean` requests keep, so a change to `platform_levels` or a new `pin` counts there from the next session. A `block` removes a skill from them from the next turn on, for the rest of the session, also once it is unblocked. Only the start of an ablation waits until Hermes loads the plugin again, see [Ablation](#ablation). Edit them with `hermes config edit`, or set one with `hermes config set plugins.entries.polymetis.settings.<key> <value>`. Hermes's Desktop app shows them as a form under Settings > Plugins, and so does its TUI, from the `config_schema` in `plugin.yaml`; newer Hermes versions also have `hermes plugins config polymetis`. For example:
 
 ```yaml
 plugins:
