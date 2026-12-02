@@ -155,8 +155,10 @@ to `decisions.jsonl.1` above 5 MB. It holds names, numbers and reasons,
 never message text:
 
 `time`, `session` (12 hex characters of a SHA-256 of the session id), `chat` (the same of the id the chat
-started with, which a compression can change), `turn`, `platform`,
-`provider`, `model`, `answered_by`, `level`, `level_reason`, `arm`, `apply`, `offered_skills`,
+started with, which a compression can change), `turn`, `turn_id` (16 hex characters of a SHA-256 of Hermes's
+turn id, added later for panels), `platform`,
+`provider`, `model`, `answered_by`, `level`, `level_reason`, `arm`, `apply`, `min_score`, `max_tips`, `pin`
+(the last three added later), `offered_skills`,
 `offered_tools`, `candidates` (top 5 with scores), `tip`, `tip_given`, `local` (the variant prepared
 for a local model), `chosen` (the session's skills for a `lean` local request), `used_skills`, `used_tools`, `tool_errors`, `api_calls`, `tokens_in`,
 `tokens_out`, `duration_ms`, `outcome`, `correction`, `repeat`.

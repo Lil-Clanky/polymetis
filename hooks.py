@@ -338,10 +338,11 @@ def _record(session: Session, turn: Turn, s: Settings, outcome: str, end: float 
     end = now if end is None else end
     return {
         "time": round(time.time() - (now - end), 3), "session": session.key, "chat": session.chat or session.key,
-        "turn": turn.number,
+        "turn": turn.number, "turn_id": decide.turn_key(turn.turn_id),
         "platform": session.platform, "provider": session.provider, "model": session.model,
         "answered_by": turn.answered_by, "level": session.level, "level_reason": session.level_reason,
-        "arm": session.arm, "apply": sorted(s.apply), "offered_skills": turn.offered_skills,
+        "arm": session.arm, "apply": sorted(s.apply), "min_score": s.min_score, "max_tips": s.max_tips,
+        "pin": list(s.pin), "offered_skills": turn.offered_skills,
         "offered_tools": turn.offered_tools, "candidates": [[n, sc] for n, sc in turn.candidates[:5]],
         "tip": turn.tip, "tip_given": turn.tip_given, "local": turn.local, "chosen": list(session.chosen),
         "used_skills": turn.used_skills, "used_tools": dict(turn.used_tools), "tool_errors": turn.tool_errors,

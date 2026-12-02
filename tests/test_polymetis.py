@@ -1,6 +1,7 @@
 import codecs
 import copy
 import datetime
+import hashlib
 import json
 import os
 import threading
@@ -382,6 +383,12 @@ def test_repeat():
 def test_session_key_is_short_and_stable():
     key = decide.session_key("20261124_abc")
     assert key == decide.session_key("20261124_abc") and len(key) == 12 and "abc" not in key
+
+
+def test_turn_key_is_the_hash_agreed_with_polytropos():
+    # polytropos-router's trace holds the raw turn id; a panel hashes it this way to find the turn's log line
+    assert decide.turn_key("20261202-1f3a") == hashlib.sha256("20261202-1f3a".encode("utf-8")).hexdigest()[:16]
+    assert decide.turn_key("") is None
 
 
 def test_hint():

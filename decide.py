@@ -20,6 +20,12 @@ def session_key(session_id: str) -> str:
     return hashlib.sha256(session_id.encode()).hexdigest()[:12]
 
 
+def turn_key(turn_id: str) -> str | None:
+    """Hermes's turn id as the log holds it: the first 16 hex characters of the SHA-256 of its UTF-8 bytes, so that
+    a panel can match a turn to a trace of polytropos-router, which holds the raw id."""
+    return hashlib.sha256(turn_id.encode()).hexdigest()[:16] if turn_id else None
+
+
 def arm(settings: Settings, session_id: str) -> str | None:
     """The group of a new chat while an ablation runs: ``ablation`` for the configured share, else
     ``normal``. ``None`` while no ablation runs."""

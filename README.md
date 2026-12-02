@@ -102,11 +102,13 @@ A line of `decisions.jsonl` has these fields.
 | `time` | Unix time at the end of the turn |
 | `session`, `chat` | 12 hex characters of a SHA-256 of Hermes's session id: `session` of the id the turn ran under, `chat` of the id the chat started with. A compression can give a chat a new id, and the report counts sessions by `chat`. |
 | `turn` | The turn's number in the session, as Polymetis counted it |
+| `turn_id` | 16 hex characters of a SHA-256 of Hermes's turn id, as UTF-8, or `null` without one. `polytropos-router` keeps the raw id in its trace, so a panel hashes that the same way to find the requests of a turn. |
 | `platform`, `provider`, `model` | From Hermes's hooks |
 | `answered_by` | The models that the provider reported as answering, at most 3 |
 | `level`, `level_reason` | The session's level, `null` before it has one, and why: `match`, `no_match`, `no_index`, `upgrade`, `platform:<name>` or `ablation` |
 | `arm` | The group of a session that started while an ablation ran, `normal` or `ablation`, until it leaves the group; otherwise `null` |
 | `apply` | The features that were on |
+| `min_score`, `max_tips`, `pin` | The other settings that the turn's search and tip followed, so that a line can be explained after a change |
 | `offered_skills`, `offered_tools` | How many skills the index held, and how many tools the request had after any middleware. For a request that Hermes passes on only in short form, it is Hermes's count of the agent's tools. |
 | `candidates` | The 5 best skills with their scores |
 | `tip`, `tip_given` | The skills a tip would name, and whether it was sent |

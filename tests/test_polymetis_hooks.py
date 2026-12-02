@@ -78,6 +78,14 @@ def test_shadow_mode_changes_nothing_and_logs_the_decision(pm, tmp_path):
     assert rec["session"] != "s1" and len(rec["session"]) == 12
 
 
+def test_a_log_line_holds_the_settings_of_its_decision_and_the_hashed_turn_id(pm, tmp_path):
+    pm.update({"min_score": 2.5, "max_tips": 1, "pin": ["ascii-art", "not-in-the-index"]})
+    turn("Please merge my pull request")  # its turn id is "t"
+    rec = records(tmp_path)[0]
+    assert (rec["min_score"], rec["max_tips"], rec["pin"]) == (2.5, 1, ["ascii-art", "not-in-the-index"])
+    assert rec["turn_id"] == hashlib.sha256(b"t").hexdigest()[:16] == decide.turn_key("t")
+
+
 def test_files_hold_no_message_text_and_only_the_user_can_read_them(pm, tmp_path):
     turn(f"Please merge my pull request {SECRET}")
     turn(f"{SECRET} again, merge it")
